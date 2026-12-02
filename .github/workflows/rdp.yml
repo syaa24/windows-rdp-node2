@@ -292,45 +292,6 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/ekzhang/bore/releases/download/v0.5.2/bore-v0.5.2-x86_64-pc-windows-msvc.zip" -OutFile "bore.zip"
           Expand-Archive -Path "bore.zip" -DestinationPath "." -Force
 
-          $proc = Start-Process -FilePath ".\bore.exe" -ArgumentList "local 3389 --to bore.pub" -RedirectStandardOutput "bore.log" -RedirectStandardError "bore_err.log" -PassThru -NoNewWindow
-
-          $rdpAddress = ""
-          $portOnly = ""
-          for ($i = 0; $i -lt 25; $i++) {
-            Start-Sleep -Seconds 2
-            $logs = ""
-            if (Test-Path "bore.log") { $logs += Get-Content "bore.log" -Raw }
-            if (Test-Path "bore_err.log") { $logs += Get-Content "bore_err.log" -Raw }
-
-            if ($logs -match "bore\.pub:([0-9]+)") {
-              $portOnly = $matches[1]
-              $rdpAddress = "bore.pub:$portOnly"
-              break
-            }
-          }
-
-          if ([string]::IsNullOrEmpty($rdpAddress)) {
-            Write-Error "Gagal mendeteksi port bore.pub"
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-            exit 1
-          }
-
-          Write-Host "Tunnel aktif, mengirim data ke Google Sheets..."
-          $payload = @{
-            host         = "bore.pub"
-            port         = $portOnly
-            full_address = $rdpAddress
-            username     = $env:RDP_USER
-            password     = $env:RDP_PASS
-          } | ConvertTo-Json -Compress
-
-          try {
-            $resp = Invoke-RestMethod -Uri $WEBHOOK_URL -Method Post -Body $payload -ContentType "application/json" -TimeoutSec 15
-            Write-Host "Status Google Sheets: $resp"
-          } catch {
-            Write-Host "Gagal mengirim ke Google Sheets: $_"
-          }
-
           # === AMBIL WAKTU MULAI REAL DARI SERVER GITHUB ===
           $startUtc = (Get-Date).ToUniversalTime()
           $timeSource = "Runner Local (Fallback)"
@@ -376,23 +337,77 @@ jobs:
           Write-Host "========================================================"
           Write-Host ""
 
+          # === LOOP UTAMA: AUTO-RECONNECT SELAMA BELUM 355 MENIT ===
           $lastLogMinute = -5
-          while (!$proc.HasExited) {
-            $nowUtc = (Get-Date).ToUniversalTime()
-            $nowWita = $nowUtc.AddHours(8)
+          while (((Get-Date).ToUniversalTime() - $startUtc).TotalMinutes -lt 355) {
+            Remove-Item "bore.log", "bore_err.log" -ErrorAction SilentlyContinue
+            Write-Host "Menjalankan tunnel bore.pub..."
+            $proc = Start-Process -FilePath ".\bore.exe" -ArgumentList "local 3389 --to bore.pub" -RedirectStandardOutput "bore.log" -RedirectStandardError "bore_err.log" -PassThru -NoNewWindow
 
-            $elapsedMins = [math]::Max(0, [math]::Floor(($nowUtc - $startUtc).TotalMinutes))
-            $sisa6JamMins = [math]::Max(0, $maxLimitMinutes - $elapsedMins)
-            $sisaCronMins = [math]::Max(0, [math]::Floor(($nextCronUtc - $nowUtc).TotalMinutes))
+            $rdpAddress = ""
+            $portOnly = ""
+            for ($i = 0; $i -lt 20; $i++) {
+              Start-Sleep -Seconds 2
+              $logs = ""
+              if (Test-Path "bore.log") { $logs += Get-Content "bore.log" -Raw }
+              if (Test-Path "bore_err.log") { $logs += Get-Content "bore_err.log" -Raw }
 
-            if (($elapsedMins - $lastLogMinute) -ge 5) {
-              $lastLogMinute = $elapsedMins
-              $eJ = [math]::Floor($elapsedMins / 60);  $eM = $elapsedMins % 60
-              $rJ = [math]::Floor($sisa6JamMins / 60); $rM = $sisa6JamMins % 60
-              $cJ = [math]::Floor($sisaCronMins / 60); $cM = $sisaCronMins % 60
-
-              Write-Host "[$($nowWita.ToString('HH:mm:ss')) WITA] Jalan: ${eJ}j ${eM}m | Sisa Batas 6 Jam: ${rJ}j ${rM}m | Sisa ke Cron: ${cJ}j ${cM}m"
+              if ($logs -match "bore\.pub:([0-9]+)") {
+                $portOnly = $matches[1]
+                $rdpAddress = "bore.pub:$portOnly"
+                break
+              }
+              if ($proc.HasExited) { break }
             }
 
-            Start-Sleep -Seconds 15
+            if ([string]::IsNullOrEmpty($rdpAddress)) {
+              Write-Host "Gagal mendapatkan port bore.pub. Mencoba ulang dalam 10 detik..."
+              if (Test-Path "bore_err.log") { Write-Host "Log Error: $(Get-Content 'bore_err.log' -Raw)" }
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 10
+              continue
+            }
+
+            Write-Host "Tunnel aktif ($rdpAddress), mengirim data ke Google Sheets..."
+            $payload = @{
+              host         = "bore.pub"
+              port         = $portOnly
+              full_address = $rdpAddress
+              username     = $env:RDP_USER
+              password     = $env:RDP_PASS
+            } | ConvertTo-Json -Compress
+
+            try {
+              $resp = Invoke-RestMethod -Uri $WEBHOOK_URL -Method Post -Body $payload -ContentType "application/json" -TimeoutSec 15
+              Write-Host "Status Google Sheets: $resp"
+            } catch {
+              Write-Host "Gagal mengirim ke Google Sheets: $_"
+            }
+
+            # Pantau proses selama bore.exe masih hidup
+            while (!$proc.HasExited) {
+              $nowUtc = (Get-Date).ToUniversalTime()
+              $nowWita = $nowUtc.AddHours(8)
+
+              $elapsedMins = [math]::Max(0, [math]::Floor(($nowUtc - $startUtc).TotalMinutes))
+              $sisa6JamMins = [math]::Max(0, $maxLimitMinutes - $elapsedMins)
+              $sisaCronMins = [math]::Max(0, [math]::Floor(($nextCronUtc - $nowUtc).TotalMinutes))
+
+              if (($elapsedMins - $lastLogMinute) -ge 5) {
+                $lastLogMinute = $elapsedMins
+                $eJ = [math]::Floor($elapsedMins / 60);  $eM = $elapsedMins % 60
+                $rJ = [math]::Floor($sisa6JamMins / 60); $rM = $sisa6JamMins % 60
+                $cJ = [math]::Floor($sisaCronMins / 60); $cM = $sisaCronMins % 60
+
+                Write-Host "[$($nowWita.ToString('HH:mm:ss')) WITA] Jalan: ${eJ}j ${eM}m | Sisa Batas 6 Jam: ${rJ}j ${rM}m | Sisa ke Cron: ${cJ}j ${cM}m"
+              }
+
+              Start-Sleep -Seconds 15
+            }
+
+            Write-Host "Peringatan: bore.exe terputus! Log terakhir:"
+            if (Test-Path "bore.log") { Write-Host (Get-Content "bore.log" -Raw) }
+            if (Test-Path "bore_err.log") { Write-Host (Get-Content "bore_err.log" -Raw) }
+            Write-Host "Menyambung ulang dalam 5 detik..."
+            Start-Sleep -Seconds 5
           }
