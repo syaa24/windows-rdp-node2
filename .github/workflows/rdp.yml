@@ -20,13 +20,10 @@ on:
         description: 'Password Akses (Minimal 8 karakter kompleks)'
         required: true
         default: 'WindowsRDP2026@'
-  # === AUTO-RESTART OTOMATIS TIAP 5 JAM ===
-  schedule:
-    - cron: '0 */5 * * *'
 
 concurrency:
   group: direct-rdp-node2
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy-workspace:
@@ -370,48 +367,83 @@ jobs:
           }
 
           $maxLimitMinutes = 360
+          $autoRestartMinutes = 350
           $startWita = $startUtc.AddHours(8)
           $limit6JamWita = $startWita.AddMinutes($maxLimitMinutes)
-
-          $cronHoursUtc = @(0, 5, 10, 15, 20)
-          $nextCronHour = ($cronHoursUtc | Where-Object { $_ -gt $startUtc.Hour } | Select-Object -First 1)
-          if ($null -eq $nextCronHour) {
-            $nextCronUtc = $startUtc.Date.AddDays(1)
-          } else {
-            $nextCronUtc = $startUtc.Date.AddHours($nextCronHour)
-          }
-          $nextCronWita = $nextCronUtc.AddHours(8)
+          $autoRestartWita = $startWita.AddMinutes($autoRestartMinutes)
 
           Write-Host ""
           Write-Host "========================================================"
           Write-Host "MONITOR WAKTU REAL GITHUB ACTIONS (WITA)"
           Write-Host "--------------------------------------------------------"
-          Write-Host "Sumber Waktu      : $timeSource"
-          Write-Host "Run ID            : #$env:GITHUB_RUN_NUMBER ($env:GITHUB_RUN_ID)"
-          Write-Host "Mulai Real        : $($startWita.ToString('dd/MM/yyyy HH:mm:ss')) WITA"
-          Write-Host "Batas Mati 6 Jam  : $($limit6JamWita.ToString('dd/MM/yyyy HH:mm:ss')) WITA"
-          Write-Host "Auto-Restart Cron : $($nextCronWita.ToString('dd/MM/yyyy HH:mm:ss')) WITA"
+          Write-Host "Sumber Waktu       : $timeSource"
+          Write-Host "Run ID             : #$env:GITHUB_RUN_NUMBER ($env:GITHUB_RUN_ID)"
+          Write-Host "Mulai Real         : $($startWita.ToString('dd/MM/yyyy HH:mm:ss')) WITA"
+          Write-Host "Auto-Restart Loop  : $($autoRestartWita.ToString('dd/MM/yyyy HH:mm:ss')) WITA"
+          Write-Host "Batas Mati 6 Jam   : $($limit6JamWita.ToString('dd/MM/yyyy HH:mm:ss')) WITA"
           Write-Host "========================================================"
           Write-Host ""
 
-          # === KEEP ALIVE SELAMA 355 MENIT ===
+          # === KEEP ALIVE SELAMA 350 MENIT (5 JAM 50 MENIT) ===
           $lastLogMinute = -5
-          while (((Get-Date).ToUniversalTime() - $startUtc).TotalMinutes -lt 355) {
+          while (((Get-Date).ToUniversalTime() - $startUtc).TotalMinutes -lt $autoRestartMinutes) {
             $nowUtc = (Get-Date).ToUniversalTime()
             $nowWita = $nowUtc.AddHours(8)
 
             $elapsedMins = [math]::Max(0, [math]::Floor(($nowUtc - $startUtc).TotalMinutes))
+            $sisaRestartMins = [math]::Max(0, $autoRestartMinutes - $elapsedMins)
             $sisa6JamMins = [math]::Max(0, $maxLimitMinutes - $elapsedMins)
-            $sisaCronMins = [math]::Max(0, [math]::Floor(($nextCronUtc - $nowUtc).TotalMinutes))
 
             if (($elapsedMins - $lastLogMinute) -ge 5) {
               $lastLogMinute = $elapsedMins
-              $eJ = [math]::Floor($elapsedMins / 60);  $eM = $elapsedMins % 60
-              $rJ = [math]::Floor($sisa6JamMins / 60); $rM = $sisa6JamMins % 60
-              $cJ = [math]::Floor($sisaCronMins / 60); $cM = $sisaCronMins % 60
+              $eJ = [math]::Floor($elapsedMins / 60);      $eM = $elapsedMins % 60
+              $aJ = [math]::Floor($sisaRestartMins / 60);  $aM = $sisaRestartMins % 60
+              $rJ = [math]::Floor($sisa6JamMins / 60);     $rM = $sisa6JamMins % 60
 
-              Write-Host "[$($nowWita.ToString('HH:mm:ss')) WITA] Jalan: ${eJ}j ${eM}m | Sisa Batas 6 Jam: ${rJ}j ${rM}m | Sisa ke Cron: ${cJ}j ${cM}m"
+              Write-Host "[$($nowWita.ToString('HH:mm:ss')) WITA] Jalan: ${eJ}j ${eM}m | Sisa ke Auto-Restart: ${aJ}j ${aM}m | Sisa Batas 6 Jam: ${rJ}j ${rM}m"
             }
 
             Start-Sleep -Seconds 15
+          }
+
+          Write-Host "Waktu 350 menit tercapai. Melanjutkan ke step Auto-Trigger sesi baru..."
+
+      - name: Auto-Trigger Run Berikutnya (Loop 24/7)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          OS_CHOICE: ${{ github.event.inputs.osChoice || 'windows-2022' }}
+          RDP_USER: ${{ github.event.inputs.customUsername || 'adminuser' }}
+          RDP_PASS: ${{ github.event.inputs.customPassword || 'WindowsRDP2026@' }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GH_PAT)) {
+            Write-Warning "Secret GH_PAT masih kosong! Auto-restart tidak bisa jalan. Tambahkan PAT di Settings -> Secrets -> Actions dengan nama GH_PAT."
+            exit 0
+          }
+
+          $headers = @{
+            "Authorization" = "Bearer $env:GH_PAT"
+            "Accept"        = "application/vnd.github+json"
+            "User-Agent"    = "GitHub-Actions-AutoLoop"
+          }
+
+          $body = @{
+            ref    = $env:GITHUB_REF_NAME
+            inputs = @{
+              osChoice       = $env:OS_CHOICE
+              customUsername = $env:RDP_USER
+              customPassword = $env:RDP_PASS
+            }
+          } | ConvertTo-Json -Depth 5 -Compress
+
+          $dispatchUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/workflows/rdp.yml/dispatches"
+          Write-Host "Memicu sesi RDP baru secara otomatis..."
+
+          try {
+            Invoke-RestMethod -Uri $dispatchUrl -Method Post -Headers $headers -Body $body -ContentType "application/json" -TimeoutSec 20
+            Write-Host "SUKSES! Sesi RDP baru telah dipicu otomatis dan akan segera aktif."
+          } catch {
+            Write-Error "Gagal memicu sesi RDP baru: $_"
+            exit 1
           }
