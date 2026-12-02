@@ -47,8 +47,8 @@ jobs:
 
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 2
 
       - name: Optimize Registry 4K
         shell: pwsh
@@ -289,7 +289,7 @@ jobs:
           TAILSCALE_KEY: ${{ secrets.TAILSCALE_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          $WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbzUMetW6CemhDnJwXwIJlmC39cWttyiNszjg4fECP_3sYYGPxN_Gw1nxxx0e0xlnvhfYg/exec"
+          $WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbwUXd6ZVeLkZULzI7QHibFUD9y4OnYRNG-jSrD56E7KrDWwmwX1Uq0Js-cEld2eu6Ok/exec"
 
           if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_KEY)) {
             Write-Error "TAILSCALE_KEY masih kosong! Tambahkan dulu di Settings -> Secrets and variables -> Actions."
@@ -332,8 +332,9 @@ jobs:
           Write-Host "Username     : $env:RDP_USER"
           Write-Host "========================================================"
 
-          Write-Host "Mengirim IP Tailscale ke Google Sheets..."
+          Write-Host "Mengirim IP Tailscale ke Google Sheets (Akun2)..."
           $payload = @{
+            slot         = "akun2"
             host         = $tsIp
             port         = "3389"
             full_address = $tsIp
